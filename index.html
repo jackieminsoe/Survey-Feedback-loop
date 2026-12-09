@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Survey Feedback Loop</title>
+<style>
+:root{color-scheme:light;--ink:#19263d;--muted:#52617a;--line:#dbe2ee;--paper:#f3f6fb;--brand:#2146a6;--dark:#142345}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,sans-serif}header{background:var(--dark);color:white;padding:32px 0}header p{color:#cfdbf6}main,.wrap{width:min(1100px,calc(100% - 32px));margin:auto}main{padding:22px 0 48px}h1{font-size:clamp(2rem,5vw,3.3rem);line-height:1.05;letter-spacing:-.04em;margin:5px 0 9px}h2{font-size:1.2rem;margin:0 0 10px}h3{font-size:1rem;margin:0}.eyebrow,small{font-size:.88rem}.eyebrow{color:#c5d8ff}p{margin:0 0 12px}.stats,.columns{display:grid;gap:14px}.stats{grid-template-columns:repeat(3,1fr);margin-bottom:14px}.columns{grid-template-columns:minmax(240px,1fr) minmax(0,2fr);align-items:start}.panel,.metric,.card{background:white;border:1px solid var(--line);border-radius:14px;padding:17px}.metric span{display:block;color:var(--muted)}.metric strong{font-size:1.55rem}label{display:block;font-weight:600;margin:10px 0 4px}input,select,textarea,button{font:inherit;border-radius:8px}input,select,textarea{width:100%;padding:8px 10px;border:1px solid #aab7ce;background:white;color:var(--ink)}textarea{resize:vertical;min-height:75px}button{background:var(--brand);color:white;padding:8px 12px;border:1px solid var(--brand);cursor:pointer}button.secondary{background:white;color:var(--brand);border-color:#aab7ce}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #627ce6;outline-offset:2px}.submit{margin-top:12px}.theme{margin-top:13px}.theme summary{cursor:pointer;font-weight:700;color:var(--dark);padding:4px 0}.card{margin:9px 0;padding:12px 14px;background:#fcfdff}.card p{overflow-wrap:anywhere}.meta,.help{color:var(--muted);font-size:.9rem}.controls{display:flex;align-items:end;flex-wrap:wrap;gap:10px}.controls label{flex:1;min-width:135px}.controls button{margin-bottom:4px}.closed{border-left:4px solid #32816b}.log{margin-top:14px}.actions{margin-top:14px}.status{min-height:1.5em;margin-top:10px;color:#245f4c}@media(max-width:730px){.columns{grid-template-columns:1fr}.panel,.metric{padding:12px}.metric span{font-size:.88rem}}
+</style>
+</head>
+<body>
+<header><div class="wrap"><div class="eyebrow">Interactive demo · Synthetic data</div><h1>Survey Feedback Loop</h1><p>Collect feedback, assign the follow-up, and record what changed.</p></div></header>
+<main>
+<section class="stats" aria-label="Feedback counts">
+ <div class="metric"><span>Responses</span><strong id="count"></strong></div>
+ <div class="metric"><span>Open follow-ups</span><strong id="open"></strong></div>
+ <div class="metric"><span>Closed loops</span><strong id="closed"></strong></div>
+</section>
+<div class="columns">
+ <section class="panel"><h2>Submit feedback</h2><p class="help">Use fictional details. Demo entries are saved in this browser when storage is available.</p>
+ <form id="feedback-form">
+ <label for="feedback">Feedback</label><textarea id="feedback" name="feedback" maxlength="500" required placeholder="The handoff checklist could be easier to find."></textarea>
+ <label for="theme">Theme</label><select id="theme" name="theme"><option value="">Suggest a theme</option></select>
+ <button class="submit">Add response</button>
+ </form>
+ <div class="status" id="status" role="status"></div>
+ </section>
+ <section class="panel"><h2>Feedback by theme</h2>
+ <label for="filter">Show</label><select id="filter"><option value="all">All responses</option><option value="open">Open responses</option><option value="closed">Closed loops</option></select>
+ <div id="themes"></div>
+ <div class="actions"><button class="secondary" id="reset" type="button">Reset demo</button></div>
+ </section>
+</div>
+<section class="panel log"><h2>What changed</h2><p class="help">Recorded outcomes from closed follow-ups.</p><div id="outcomes"></div></section>
+</main>
+<script>
+"use strict";
+const rules = [
+  ["Training", /\b(training|onboarding|lesson|tutorial|coach)\b/i],
+  ["Tools and access", /\b(login|access|password|permission|tool|dashboard)\b/i],
+  ["Communication", /\b(update|handoff|message|email|announce|notice)\b/i],
+  ["Process", /\b(checklist|steps|process|workflow|approval|delay)\b/i]
+];
+const themes = [...rules.map(([theme]) => theme), "Other"];
+const owners = ["Operations", "Training", "Support", "Communications"];
+const seed = [
+  {id:"s1", text:"New starters want a short onboarding walkthrough with screenshots.", theme:"Training", owner:"Training", next:"Draft a five-minute walkthrough."},
+  {id:"s2", text:"The handoff update reaches the night shift after work starts.", theme:"Communication"},
+  {id:"s3", text:"The dashboard link asks for access every time I open it.", theme:"Tools and access", owner:"Support", next:"Check the dashboard permission group.", outcome:"Updated the read-only group and tested access with a demo account."},
+  {id:"s4", text:"The return workflow has two approval steps asking for the same information.", theme:"Process", owner:"Operations", next:"Identify where both approvals can use the same input."},
+  {id:"s5", text:"It would help to have a quick reference for the new training lesson.", theme:"Training"}
+];
+const storageKey = "survey-feedback-loop-v1";
+let items = structuredClone(seed);
+try {
+  const saved = JSON.parse(localStorage.getItem(storageKey));
+  if (Array.isArray(saved)) items = saved;
+} catch {}
+const find = id => document.getElementById(id);
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+function option(value, text = value) {
+  const node = element("option", text);
+  node.value = value;
+  return node;
+}
+function suggestTheme(text) {
+  return rules.find(([, pattern]) => pattern.test(text))?.[0] ?? "Other";
+}
+function update(message) {
+  try { localStorage.setItem(storageKey, JSON.stringify(items)); } catch {}
+  find("status").textContent = message;
+  render();
+}
+function field(labelText, control) {
+  const label = element("label", labelText);
+  label.append(control);
+  return label;
+}
+function card(item) {
+  const section = element("article", undefined, item.outcome ? "card closed" : "card");
+  section.append(element("p", item.text));
+  if (item.outcome) {
+    section.append(element("p", item.owner + " · Closed", "meta"), element("p", item.outcome));
+    return section;
+  }
+  section.append(element("p", item.owner ? item.owner + " · In progress" : "Unassigned", "meta"));
+  const form = element("form", undefined, "controls");
+  const owner = element("select");
+  owner.required = true;
+  owner.append(option("", "Choose owner"), ...owners.map(name => option(name)));
+  owner.value = item.owner ?? "";
+  const next = element("input");
+  next.required = true;
+  next.maxLength = 160;
+  next.value = item.next ?? "";
+  form.append(field("Owner", owner), field("Next action", next), element("button", "Save follow-up"));
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!next.value.trim()) {
+      next.setCustomValidity("Enter a next action.");
+      next.reportValidity();
+      return;
+    }
+    item.owner = owner.value;
+    item.next = next.value.trim();
+    update("Follow-up saved for " + item.owner + ".");
+  };
+  next.oninput = () => next.setCustomValidity("");
+  section.append(form);
+  if (item.owner && item.next) {
+    const closure = element("form", undefined, "controls");
+    const outcome = element("input");
+    outcome.required = true;
+    outcome.maxLength = 250;
+    outcome.placeholder = "Describe the change you made";
+    outcome.oninput = () => outcome.setCustomValidity("");
+    closure.append(field("What changed", outcome), element("button", "Close loop", "secondary"));
+    closure.onsubmit = event => {
+      event.preventDefault();
+      if (!outcome.value.trim()) {
+        outcome.setCustomValidity("Describe what changed.");
+        outcome.reportValidity();
+        return;
+      }
+      item.outcome = outcome.value.trim();
+      update("Loop closed. The outcome is listed under What changed.");
+    };
+    section.append(closure);
+  }
+  return section;
+}
+function render() {
+  const closed = items.filter(item => item.outcome);
+  find("count").textContent = items.length;
+  find("open").textContent = items.filter(item => item.owner && !item.outcome).length;
+  find("closed").textContent = closed.length;
+  const filter = find("filter").value;
+  const visible = items.filter(item => filter === "all" || (filter === "closed" ? item.outcome : !item.outcome));
+  const sections = themes.flatMap(theme => {
+    const matches = visible.filter(item => item.theme === theme);
+    if (!matches.length) return [];
+    const list = element("details", undefined, "theme");
+    list.open = true;
+    list.append(element("summary", theme + " · " + matches.length), ...matches.map(card));
+    return [list];
+  });
+  find("themes").replaceChildren(...(sections.length ? sections : [element("p", "No responses match this view.")]));
+  find("outcomes").replaceChildren(...(closed.length ? closed.map(item => {
+    const line = element("article", undefined, "card closed");
+    line.append(element("h3", item.theme), element("p", item.outcome), element("small", item.owner, "meta"));
+    return line;
+  }) : [element("p", "Closed outcomes will appear here.")]));
+}
+find("theme").append(...themes.map(theme => option(theme)));
+find("feedback").oninput = () => find("feedback").setCustomValidity("");
+find("feedback-form").onsubmit = event => {
+  event.preventDefault();
+  const input = find("feedback");
+  const text = input.value.trim();
+  if (!text) {
+    input.setCustomValidity("Enter a response.");
+    input.reportValidity();
+    return;
+  }
+  const theme = find("theme").value || suggestTheme(text);
+  items.unshift({id:crypto.randomUUID(), text, theme});
+  event.currentTarget.reset();
+  find("filter").value = "all";
+  update("Response added under " + theme + ".");
+};
+find("filter").onchange = render;
+find("reset").onclick = () => {
+  if (!confirm("Reset the demo and remove changes saved in this browser?")) return;
+  items = structuredClone(seed);
+  find("filter").value = "all";
+  find("feedback-form").reset();
+  update("Demo reset.");
+};
+render();
+</script>
+</body>
+</html>
